@@ -45,6 +45,18 @@ export function noteCount(r: Recipe): number {
   return r.annotations?.length ?? 0
 }
 
+const STAPLE = /^((kosher |sea |table )?salt|(black |ground )*pepper|salt and pepper|water|(olive|vegetable|canola|neutral|cooking) oil|oil)$/i
+
+/** "chicken stock, orzo, lemons": what a recipe is made of, for tiles with no description. */
+export function mainIngredients(r: Recipe, max = 5): string {
+  const names = (r.ingredients ?? [])
+    // Scraped items carry asides: "(8 ounce) can tomato sauce", "onion, diced".
+    .map(i => i.item.replace(/\([^)]*\)/g, ' ').split(',')[0].replace(/\s+/g, ' ').trim())
+    .filter(n => n && !STAPLE.test(n))
+  const text = [...new Set(names)].slice(0, max).join(', ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
 /** Tag name → number of recipes carrying it, most common first. */
 export function tagCounts(recipes: Recipe[]): Array<[string, number]> {
   const counts = new Map<string, number>()

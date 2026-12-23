@@ -4,7 +4,6 @@ import Link from 'next/link'
 import { useMemo } from 'react'
 import type { Recipe } from '@hestia/shared/types'
 import { useRecentRecipeIds } from '@/lib/recentRecipes'
-import { Thumb } from './RecipeResults'
 
 const LIMIT = 8
 
@@ -35,8 +34,7 @@ export default function RecentlyViewed({ recipes }: { recipes: Recipe[] }) {
       <ul className="no-scrollbar" style={{ listStyle: 'none', margin: 0, padding: '2px 0', display: 'flex', gap: '6px', overflowX: 'auto', minWidth: 0 }}>
         {items.map(r => (
           <li key={r.id} style={{ flexShrink: 0 }}>
-            <Link href={`/recipe/${r.id}`} className="h-chip" style={{ paddingLeft: 4, gap: 8, maxWidth: 220, color: 'var(--color-ink)' }}>
-              <Thumb recipe={r} size={24} />
+            <Link href={`/recipe/${r.id}`} className="h-chip" style={{ maxWidth: 220, color: 'var(--color-ink)' }}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.title}</span>
             </Link>
           </li>
