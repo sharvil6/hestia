@@ -292,6 +292,9 @@ def delete_recipe(recipe_id: str, db: Session = Depends(get_db), _user=Depends(g
         .distinct()
         .all()
     ]
+    # Pins cascade at the DB level too; deleted explicitly so it holds even where
+    # SQLite foreign-key enforcement is off (e.g. the in-memory test engine).
+    db.query(models.RecipePin).filter(models.RecipePin.recipe_id == recipe_id).delete()
     db.delete(recipe)
     db.flush()
     db.expire_all()  # entry rows were removed by FK cascade behind the ORM's back

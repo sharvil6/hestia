@@ -94,7 +94,7 @@ logger.info("Upload directory: %s", UPLOAD_DIR)
 # Mount static files for images
 app.mount("/images", StaticFiles(directory=UPLOAD_DIR), name="images")
 
-from routers import recipes, auth, tags, plans, audit, drafts
+from routers import recipes, auth, tags, plans, audit, drafts, pins
 app.include_router(auth.router)
 # Drafts first: its literal /recipes/drafts path must win over the recipes
 # router's /recipes/{recipe_id} catch-all, and FastAPI matches in include order.
@@ -103,6 +103,7 @@ app.include_router(recipes.router)
 app.include_router(tags.router)
 app.include_router(plans.router)
 app.include_router(audit.router)
+app.include_router(pins.router)
 
 # MCP for agents (Muse etc.): API-token auth, see mcp_server.py. Registered as a
 # plain route (not a Mount) so both /mcp and /mcp/ work without redirects.

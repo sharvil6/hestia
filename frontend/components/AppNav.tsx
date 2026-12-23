@@ -2,8 +2,9 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { BookOpen, CalendarDays, ChevronDown, Flame, ShieldCheck } from 'lucide-react'
+import { BookOpen, ChevronDown, Flame, ShieldCheck } from 'lucide-react'
 import { useCurrentUser } from '@/lib/currentUser'
+import { useLastHomeHref } from '@/lib/recentRecipes'
 
 function initialFor(name: string | undefined): string {
   if (!name) return '?'
@@ -16,16 +17,21 @@ function NavTab({
   label,
   icon: Icon,
   active,
+  compact = false,
 }: {
   href: string
   label: string
   icon: typeof BookOpen
   active: boolean
+  /** Icon-only on phones, so the bar fits a narrow screen. */
+  compact?: boolean
 }) {
   return (
     <Link
       href={href}
       aria-current={active ? 'page' : undefined}
+      aria-label={compact ? label : undefined}
+      title={compact ? label : undefined}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -55,14 +61,14 @@ function NavTab({
       }}
     >
       <Icon size={15} strokeWidth={1.75} />
-      {label}
+      {compact ? <span className="hidden sm:inline">{label}</span> : label}
     </Link>
   )
 }
 
 /**
  * Global top navigation, shared by every signed-in page: brand → home,
- * section tabs (Recipes / Meal plans), avatar → settings. Sized by its parent
+ * section tabs (Recipes, plus Admin for admins), avatar → settings. Sized by its parent
  * container, so pages with different content widths stay aligned. The section
  * tabs make every area reachable in one click from anywhere.
  */
@@ -70,10 +76,14 @@ export default function AppNav() {
   const pathname = usePathname()
   const { data: currentUser } = useCurrentUser()
 
-  const onPlans = pathname === '/plans' || pathname.startsWith('/plans/')
-  // Recipes covers browsing and recipe detail — everything that isn't plans/settings.
+  // Recipes covers browsing and recipe detail — everything that isn't admin/settings.
   const onRecipes = pathname === '/' || pathname.startsWith('/recipe/')
   const onAdmin = pathname === '/admin' || pathname.startsWith('/admin/')
+
+  // From anywhere but home, "Recipes" returns to the search / filters the user
+  // last had open. On home itself it's a plain link to '/', i.e. "reset view".
+  const lastHome = useLastHomeHref()
+  const recipesHref = pathname === '/' ? '/' : lastHome
 
   const avatarHref = currentUser ? '/settings/security' : '/login'
   const avatarLabel = currentUser
@@ -104,10 +114,9 @@ export default function AppNav() {
       </Link>
 
       <nav aria-label="Sections" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-        <NavTab href="/" label="Recipes" icon={BookOpen} active={onRecipes} />
-        <NavTab href="/plans" label="Meal plans" icon={CalendarDays} active={onPlans} />
+        <NavTab href={recipesHref} label="Recipes" icon={BookOpen} active={onRecipes} />
         {currentUser?.is_admin && (
-          <NavTab href="/admin" label="Admin" icon={ShieldCheck} active={onAdmin} />
+          <NavTab href="/admin" label="Admin" icon={ShieldCheck} active={onAdmin} compact />
         )}
       </nav>
 

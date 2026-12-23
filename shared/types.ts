@@ -47,6 +47,12 @@ export interface Recipe {
   annotations: Annotation[];
 }
 
+// A recipe the current user pinned to the top of their home page.
+export interface RecipePin {
+  recipe_id: string;
+  pinned_at: string;
+}
+
 // A comment as exposed on the public share page (no user_id / privacy fields).
 export interface PublicAnnotation {
   id: string;

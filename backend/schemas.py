@@ -105,6 +105,13 @@ class RecipeDraftResponse(RecipeDraftSummary):
     payload: dict = {}
 
 
+class RecipePinResponse(BaseModel):
+    """One of the current user's pinned recipes, newest pin first in lists."""
+    recipe_id: str
+    pinned_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ShareResponse(BaseModel):
     """The current public-share state of a recipe (null token = not shared)."""
     share_token: Optional[str] = None

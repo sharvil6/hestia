@@ -50,6 +50,16 @@ export const searchRecipes = (q: string) =>
 
 export const getTags = () => apiFetch('/tags/');
 
+// ----- Pins (the current user's favourites, newest first) -----
+
+export const getPins = () => apiFetch('/pins/');
+
+export const pinRecipe = (recipeId: string) =>
+  apiFetch(`/pins/${encodeURIComponent(recipeId)}`, { method: 'PUT' });
+
+export const unpinRecipe = (recipeId: string) =>
+  apiFetch(`/pins/${encodeURIComponent(recipeId)}`, { method: 'DELETE' });
+
 export const createRecipe = (recipe: object) =>
   apiFetch('/recipes/', {
     method: 'POST',

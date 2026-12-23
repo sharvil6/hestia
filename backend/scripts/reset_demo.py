@@ -22,12 +22,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from database import SessionLocal, engine, ensure_schema_upgrades
-from models import Annotation, Base, Recipe, RecipeTag, Tag
+from models import Annotation, Base, Recipe, RecipePin, RecipeTag, Tag
 from scripts.seed_demo_recipes import seed_demo
 
 
 def wipe(db) -> None:
     # Order matters under FK enforcement: link rows and annotations before recipes/tags.
+    db.query(RecipePin).delete()
     db.query(Annotation).delete()
     db.query(RecipeTag).delete()
     db.query(Recipe).delete()

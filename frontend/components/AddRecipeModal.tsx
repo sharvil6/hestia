@@ -16,6 +16,9 @@ interface AddRecipeModalProps {
   onClose: () => void;
   /** Open straight onto the saved-drafts list instead of the form. */
   initialView?: ModalView;
+  /** Open on a specific add method (by hand, from a link, from a photo). Left
+   *  undefined, the modal keeps whichever tab it was last on. */
+  initialTab?: TabMode;
 }
 
 interface ParsedIngredient {
@@ -105,7 +108,7 @@ function buildDraftPayload(form: DraftFormState) {
   };
 }
 
-type TabMode = 'manual' | 'url' | 'photo';
+export type TabMode = 'manual' | 'url' | 'photo';
 // The panel shows either the recipe editor or the list of saved drafts.
 type ModalView = 'form' | 'drafts';
 type DraftStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -116,7 +119,7 @@ const AUTOSAVE_DEBOUNCE_MS = 1500;
 type UrlStep = 'input' | 'loading' | 'error' | 'editing';
 type PhotoStep = 'upload' | 'loading' | 'error' | 'editing';
 
-export default function AddRecipeModal({ isOpen, onClose, initialView = 'form' }: AddRecipeModalProps) {
+export default function AddRecipeModal({ isOpen, onClose, initialView = 'form', initialTab }: AddRecipeModalProps) {
   const queryClient = useQueryClient();
   const [isVisible, setIsVisible] = useState(false);
   const [isRendered, setIsRendered] = useState(false);
@@ -200,6 +203,8 @@ export default function AddRecipeModal({ isOpen, onClose, initialView = 'form' }
       // the prop so each open lands on whichever panel the caller asked for.
       setIsRendered(true);
       setView(initialView);
+      // Photo import is off in the demo; never land on a tab that isn't shown.
+      if (initialTab && !(initialTab === 'photo' && DEMO_MODE)) setTabMode(initialTab);
       const t = setTimeout(() => setIsVisible(true), 10);
       return () => clearTimeout(t);
     } else {
@@ -207,7 +212,7 @@ export default function AddRecipeModal({ isOpen, onClose, initialView = 'form' }
       const timer = setTimeout(() => setIsRendered(false), 300);
       return () => clearTimeout(timer);
     }
-  }, [isOpen, initialView]);
+  }, [isOpen, initialView, initialTab]);
 
   const mutation = useMutation({
     mutationFn: createRecipe,

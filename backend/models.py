@@ -200,6 +200,20 @@ class RecipeDraft(Base):
                         onupdate=lambda: datetime.now(timezone.utc))
 
 
+class RecipePin(Base):
+    """A recipe a user pinned to the top of their home page.
+
+    Per user: the cookbook is shared, but which recipes someone keeps within
+    reach is personal. Both foreign keys cascade, so deleting a recipe (or a
+    user) quietly drops the pin instead of blocking the delete.
+    """
+    __tablename__ = "recipe_pins"
+
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    recipe_id = Column(String, ForeignKey("recipes.id", ondelete="CASCADE"), primary_key=True, index=True)
+    pinned_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
 class Tag(Base):
     __tablename__ = "tags"
     

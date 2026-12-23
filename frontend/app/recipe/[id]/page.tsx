@@ -3,11 +3,13 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { getRecipe, addRecipeAnnotation, updateRecipeAnnotation, deleteRecipeAnnotation, shareRecipe, unshareRecipe } from '@/lib/api'
 import { mediaUrl } from '@/lib/media'
 import { useCurrentUserId } from '@/lib/currentUser'
 import AppNav from '@/components/AppNav'
+import { recordRecipeView } from '@/lib/recentRecipes'
+import { usePinnedIds, useTogglePin } from '@/lib/pins'
 import {
   Image as ImageIcon,
   X,
@@ -22,6 +24,7 @@ import {
   NotebookPen,
   ExternalLink,
   Share2,
+  Pin,
   Copy,
   Link2,
 } from 'lucide-react'
@@ -112,6 +115,17 @@ export default function RecipeDetail() {
     queryKey: ['recipe', recipeId],
     queryFn: () => getRecipe(recipeId),
   })
+
+  // Feeds the home page's "Recent" row. Only once the recipe actually
+  // loaded, so a dead link doesn't land in the history.
+  const loadedId = recipe?.id
+  useEffect(() => {
+    if (loadedId) recordRecipeView(loadedId)
+  }, [loadedId])
+
+  const { pinned: pinnedIds } = usePinnedIds()
+  const togglePin = useTogglePin()
+  const isPinned = pinnedIds.has(recipeId)
 
   const addNoteMutation = useMutation({
     mutationFn: (data: FormData) => addRecipeAnnotation(recipeId, data),
@@ -216,6 +230,35 @@ export default function RecipeDetail() {
         {/* Action bar */}
         <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', paddingBottom: '20px' }}>
           <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              onClick={() => togglePin.mutate({ recipeId, pin: !isPinned })}
+              aria-pressed={isPinned}
+              title={isPinned ? 'Unpin from the top of your recipes' : 'Pin to the top of your recipes'}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '6px',
+                fontSize: '13px', fontWeight: 500,
+                color: isPinned ? 'var(--color-brand-text)' : 'var(--color-ink-secondary)',
+                background: isPinned ? 'var(--color-brand-muted)' : 'var(--color-surface-raised)',
+                border: `1px solid ${isPinned ? 'var(--color-brand)' : 'var(--color-border)'}`,
+                borderRadius: 'var(--radius-md)',
+                padding: '8px 14px',
+                cursor: 'pointer',
+                boxShadow: 'var(--shadow-xs)',
+                transition: `border-color var(--duration-fast) var(--ease-standard),
+                             color var(--duration-fast) var(--ease-standard),
+                             background var(--duration-fast) var(--ease-standard)`,
+              }}
+              onMouseEnter={e => {
+                e.currentTarget.style.borderColor = 'var(--color-brand)'
+                e.currentTarget.style.color = 'var(--color-brand-text)'
+              }}
+              onMouseLeave={e => {
+                e.currentTarget.style.borderColor = isPinned ? 'var(--color-brand)' : 'var(--color-border)'
+                e.currentTarget.style.color = isPinned ? 'var(--color-brand-text)' : 'var(--color-ink-secondary)'
+              }}
+            >
+              <Pin size={14} fill={isPinned ? 'currentColor' : 'none'} /> {isPinned ? 'Pinned' : 'Pin'}
+            </button>
             <button
               onClick={() => { setIsShareOpen(true); setCopied(false) }}
               style={{

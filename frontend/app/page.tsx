@@ -1,39 +1,58 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { useRouter } from 'next/navigation'
-import { getRecipes, getRecipeDrafts } from '@/lib/api'
-import { mediaUrl } from '@/lib/media'
-import { useCurrentUser } from '@/lib/currentUser'
-import type { Recipe, RecipeDraftSummary } from '@hestia/shared/types'
+import { Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
-import AddRecipeModal from '@/components/AddRecipeModal'
-import { DRAFTS_QUERY_KEY } from '@/components/DraftsPanel'
-import AppNav from '@/components/AppNav'
+import { useRouter, useSearchParams } from 'next/navigation'
+import type { Recipe, RecipeDraftSummary } from '@hestia/shared/types'
 import {
-  Flame,
-  Search,
-  ChevronLeft,
-  ChevronRight,
-  Users,
-  Clock,
-  Plus,
   BookOpen,
-  Shuffle,
-  Zap,
-  Heart,
-  Sparkles,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  CloudOff,
   FileText,
-  Tag as TagIcon,
+  LayoutGrid,
+  Link2,
+  List,
+  NotebookPen,
+  Pin,
+  PenLine,
+  Plus,
+  Search,
+  Shuffle,
   X,
-  type LucideIcon,
 } from 'lucide-react'
+import { getAllRecipes, getRecipeDrafts } from '@/lib/api'
+import { useCurrentUser } from '@/lib/currentUser'
+import { DEMO_MODE } from '@/lib/demo'
+import { rememberHomeSearch, useHomeView } from '@/lib/recentRecipes'
+import {
+  SORT_LABELS,
+  TIME_LIMITS,
+  effectiveSort,
+  filtersFromParams,
+  filtersToSearch,
+  queryWords,
+  searchLibrary,
+  tagCounts,
+  timeLimitLabel,
+  type LibraryFilters,
+  type MatchLevel,
+  type SortKey,
+  type TimeLimit,
+} from '@/lib/recipeFilters'
+import AppNav from '@/components/AppNav'
+import AddRecipeModal, { type TabMode } from '@/components/AddRecipeModal'
+import { DRAFTS_QUERY_KEY } from '@/components/DraftsPanel'
+import RecipeResults, { ResultsSkeleton } from '@/components/home/RecipeResults'
+import PinnedRecipes from '@/components/home/PinnedRecipes'
+import RecentlyViewed from '@/components/home/RecentlyViewed'
+import { usePinnedIds } from '@/lib/pins'
 
-function firstNameOf(name: string | undefined): string {
-  if (!name) return ''
-  return name.trim().split(/\s+/)[0] ?? ''
-}
+const PAGE_SIZE = 48
+// Tags shown before "All tags" is opened.
+const INLINE_TAGS = 6
 
 function greetingFor(d: Date): string {
   const h = d.getHours()
@@ -42,870 +61,728 @@ function greetingFor(d: Date): string {
   return 'Good evening'
 }
 
-function totalTime(r: Recipe): number {
-  return (r.prep_time || 0) + (r.cook_time || 0)
+function isTypingTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false
+  return el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)
 }
 
-/** Small, dependency-free relative time for the greeting glance line. */
-function relativeTime(iso?: string): string {
-  if (!iso) return ''
-  const then = new Date(iso).getTime()
-  if (Number.isNaN(then)) return ''
-  const now = Date.now()
-  const day = 86_400_000
-  if (new Date(then).toDateString() === new Date(now).toDateString()) return 'today'
-  const days = Math.floor((now - then) / day)
-  if (days <= 1) return 'yesterday'
-  if (days < 7) return `${days} days ago`
-  if (days < 14) return 'last week'
-  if (days < 30) return `${Math.floor(days / 7)} weeks ago`
-  if (days < 60) return 'last month'
-  if (days < 365) return `${Math.floor(days / 30)} months ago`
-  const years = Math.floor(days / 365)
-  return years === 1 ? 'a year ago' : `${years} years ago`
-}
-
-function SkeletonCard() {
-  return (
-    <div
-      style={{
-        background: 'var(--color-surface-raised)',
-        border: '1px solid var(--color-border-subtle)',
-        borderRadius: 'var(--radius-xl)',
-        padding: '20px',
-        boxShadow: 'var(--shadow-xs)',
-        marginBottom: '16px',
-        breakInside: 'avoid',
-      }}
-    >
-      <div className="skeleton" style={{ height: '120px', width: '100%', marginBottom: '16px', borderRadius: 'var(--radius-lg)' }} />
-      <div className="skeleton" style={{ height: '20px', width: '65%', marginBottom: '8px' }} />
-      <div className="skeleton" style={{ height: '14px', width: '90%', marginBottom: '6px' }} />
-      <div className="skeleton" style={{ height: '14px', width: '70%', marginBottom: '12px' }} />
-      <div className="skeleton" style={{ height: '12px', width: '40%' }} />
-    </div>
-  )
-}
-
-/** One metadata line shared by rail + grid cards (time / yield / first tag). */
-function CardMeta({ recipe }: { recipe: Recipe }) {
-  const time = totalTime(recipe)
-  const tag = recipe.tags?.[0]
-  if (!time && !recipe.original_yield && !tag) return null
-  return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '10px',
-        flexWrap: 'wrap',
-        marginTop: '10px',
-      }}
-    >
-      {time > 0 && (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '13px', color: 'var(--color-ink-muted)' }}>
-          <Clock size={12} />
-          {time} min
-        </span>
-      )}
-      {recipe.original_yield ? (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '13px', color: 'var(--color-ink-muted)' }}>
-          <Users size={12} style={{ color: 'var(--color-sage)' }} />
-          {recipe.original_yield}
-        </span>
-      ) : null}
-      {tag && (
-        <span
-          style={{
-            fontSize: '11px',
-            fontWeight: 500,
-            color: 'var(--color-sage-text)',
-            background: 'var(--color-sage-muted)',
-            borderRadius: 'var(--radius-pill)',
-            padding: '2px 8px',
-            letterSpacing: 'var(--tracking-label)',
-            textTransform: 'uppercase',
-          }}
-        >
-          {tag.name}
-        </span>
-      )}
-    </div>
-  )
-}
-
-/** Tinted fallback used when a recipe has no cover image. */
-function CoverPlaceholder({ height }: { height: number }) {
-  return (
-    <div
-      style={{
-        height,
-        width: '100%',
-        background: 'var(--color-brand-muted)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <Flame size={28} strokeWidth={1.5} style={{ color: 'var(--color-brand)', opacity: 0.7 }} />
-    </div>
-  )
-}
-
-const cardHoverIn = (e: React.MouseEvent<HTMLDivElement>) => {
-  const el = e.currentTarget
-  el.style.boxShadow = 'var(--shadow-md)'
-  el.style.borderColor = 'var(--color-border)'
-  el.style.transform = 'translateY(-2px)'
-}
-const cardHoverOut = (e: React.MouseEvent<HTMLDivElement>) => {
-  const el = e.currentTarget
-  el.style.boxShadow = 'var(--shadow-sm)'
-  el.style.borderColor = 'var(--color-border-subtle)'
-  el.style.transform = 'translateY(0)'
-}
-
-/** Compact landscape card for the horizontal discover rails. */
-function RailCard({ recipe }: { recipe: Recipe }) {
-  return (
-    <Link href={`/recipe/${recipe.id}`} style={{ textDecoration: 'none', display: 'block', scrollSnapAlign: 'start' }}>
-      <div
-        style={{
-          width: '244px',
-          background: 'var(--color-surface-raised)',
-          border: '1px solid var(--color-border-subtle)',
-          borderRadius: 'var(--radius-xl)',
-          overflow: 'hidden',
-          boxShadow: 'var(--shadow-sm)',
-          cursor: 'pointer',
-          transition: `box-shadow var(--duration-base) var(--ease-standard),
-                       border-color var(--duration-base) var(--ease-standard),
-                       transform var(--duration-base) var(--ease-standard)`,
-        }}
-        onMouseEnter={cardHoverIn}
-        onMouseLeave={cardHoverOut}
-      >
-        {recipe.cover_image ? (
-          <img
-            src={mediaUrl(recipe.cover_image)}
-            alt={recipe.title}
-            style={{ display: 'block', width: '100%', height: '140px', objectFit: 'cover' }}
-          />
-        ) : (
-          <CoverPlaceholder height={140} />
-        )}
-        <div style={{ padding: '14px 16px 16px' }}>
-          <h3
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontSize: '17px',
-              fontWeight: 600,
-              color: 'var(--color-ink)',
-              letterSpacing: 'var(--tracking-snug)',
-              lineHeight: 1.3,
-              margin: 0,
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical' as const,
-              overflow: 'hidden',
-            }}
-          >
-            {recipe.title}
-          </h3>
-          <CardMeta recipe={recipe} />
-        </div>
-      </div>
-    </Link>
-  )
-}
-
-/** Full card for the filtered masonry grid. */
-function GridCard({ recipe }: { recipe: Recipe }) {
-  const titleSize = recipe.title?.length <= 30 ? '20px' : '18px'
-  return (
-    <Link href={`/recipe/${recipe.id}`} style={{ textDecoration: 'none', display: 'block' }}>
-      <div
-        style={{
-          background: 'var(--color-surface-raised)',
-          border: '1px solid var(--color-border-subtle)',
-          borderRadius: 'var(--radius-xl)',
-          overflow: 'hidden',
-          boxShadow: 'var(--shadow-sm)',
-          marginBottom: '16px',
-          breakInside: 'avoid',
-          cursor: 'pointer',
-          transition: `box-shadow var(--duration-base) var(--ease-standard),
-                       border-color var(--duration-base) var(--ease-standard),
-                       transform var(--duration-base) var(--ease-standard)`,
-        }}
-        onMouseEnter={cardHoverIn}
-        onMouseLeave={cardHoverOut}
-      >
-        {recipe.cover_image && (
-          <img
-            src={mediaUrl(recipe.cover_image)}
-            alt={recipe.title}
-            style={{ display: 'block', width: '100%', height: '160px', objectFit: 'cover' }}
-          />
-        )}
-        <div style={{ padding: '20px 20px 16px' }}>
-          <h2
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontSize: titleSize,
-              fontWeight: 600,
-              color: 'var(--color-ink)',
-              letterSpacing: 'var(--tracking-snug)',
-              lineHeight: 1.3,
-              margin: 0,
-            }}
-          >
-            {recipe.title}
-          </h2>
-          {recipe.description && (
-            <p
-              style={{
-                fontSize: '14px',
-                color: 'var(--color-ink-secondary)',
-                marginTop: '6px',
-                lineHeight: 1.55,
-                display: '-webkit-box',
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: 'vertical' as const,
-                overflow: 'hidden',
-              }}
-            >
-              {recipe.description}
-            </p>
-          )}
-          <CardMeta recipe={recipe} />
-        </div>
-      </div>
-    </Link>
-  )
-}
-
-/** A titled horizontal scroll-snap rail with desktop chevron controls. */
-function Rail({
-  title,
-  icon: Icon,
-  accent = 'brand',
-  items,
-  onSeeAll,
-}: {
-  title: string
-  icon: LucideIcon
-  accent?: 'brand' | 'sage'
-  items: Recipe[]
-  onSeeAll?: () => void
-}) {
-  const trackRef = useRef<HTMLDivElement>(null)
-
-  const scrollBy = (dir: -1 | 1) => {
-    trackRef.current?.scrollBy({ left: dir * 264, behavior: 'smooth' })
-  }
-
-  const iconBg = accent === 'sage' ? 'var(--color-sage-muted)' : 'var(--color-brand-muted)'
-  const iconColor = accent === 'sage' ? 'var(--color-sage-text)' : 'var(--color-brand-text)'
-
-  return (
-    <section style={{ marginBottom: '40px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-        <span
-          style={{
-            width: '30px',
-            height: '30px',
-            borderRadius: 'var(--radius-md)',
-            background: iconBg,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <Icon size={16} strokeWidth={1.75} style={{ color: iconColor }} />
-        </span>
-        <h2
-          style={{
-            fontFamily: 'var(--font-display)',
-            fontSize: '20px',
-            fontWeight: 600,
-            color: 'var(--color-ink)',
-            letterSpacing: 'var(--tracking-tight)',
-            margin: 0,
-            lineHeight: 1.2,
-          }}
-        >
-          {title}
-        </h2>
-
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {onSeeAll && (
-            <button
-              onClick={onSeeAll}
-              style={{
-                fontFamily: 'var(--font-body)',
-                fontSize: '13px',
-                fontWeight: 500,
-                color: 'var(--color-ink-secondary)',
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                padding: '6px 8px',
-                borderRadius: 'var(--radius-md)',
-                transition: `color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard)`,
-              }}
-              onMouseEnter={e => { e.currentTarget.style.color = 'var(--color-brand)'; e.currentTarget.style.background = 'var(--color-surface-sunken)' }}
-              onMouseLeave={e => { e.currentTarget.style.color = 'var(--color-ink-secondary)'; e.currentTarget.style.background = 'none' }}
-            >
-              See all
-            </button>
-          )}
-          <RailChevron dir={-1} onClick={() => scrollBy(-1)} />
-          <RailChevron dir={1} onClick={() => scrollBy(1)} />
-        </div>
-      </div>
-
-      <div
-        ref={trackRef}
-        className="no-scrollbar"
-        style={{
-          display: 'flex',
-          gap: '16px',
-          overflowX: 'auto',
-          scrollSnapType: 'x mandatory',
-          paddingBottom: '4px',
-          scrollPaddingLeft: '2px',
-        }}
-      >
-        {items.map(r => (
-          <RailCard key={r.id} recipe={r} />
-        ))}
-      </div>
-    </section>
-  )
-}
-
-function RailChevron({ dir, onClick }: { dir: -1 | 1; onClick: () => void }) {
-  const Icon = dir === -1 ? ChevronLeft : ChevronRight
-  return (
-    <button
-      onClick={onClick}
-      aria-label={dir === -1 ? 'Scroll left' : 'Scroll right'}
-      style={{
-        width: '30px',
-        height: '30px',
-        borderRadius: 'var(--radius-pill)',
-        background: 'var(--color-surface-raised)',
-        border: '1px solid var(--color-border)',
-        color: 'var(--color-ink-secondary)',
-        cursor: 'pointer',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        boxShadow: 'var(--shadow-xs)',
-        transition: `background var(--duration-fast) var(--ease-standard),
-                     color var(--duration-fast) var(--ease-standard),
-                     border-color var(--duration-fast) var(--ease-standard)`,
-      }}
-      onMouseEnter={e => {
-        e.currentTarget.style.background = 'var(--color-surface-sunken)'
-        e.currentTarget.style.color = 'var(--color-ink)'
-        e.currentTarget.style.borderColor = 'var(--color-border)'
-      }}
-      onMouseLeave={e => {
-        e.currentTarget.style.background = 'var(--color-surface-raised)'
-        e.currentTarget.style.color = 'var(--color-ink-secondary)'
-        e.currentTarget.style.borderColor = 'var(--color-border)'
-      }}
-    >
-      <Icon size={16} />
-    </button>
-  )
-}
-
-function CollectionChip({
-  label,
-  active,
-  onClick,
-}: {
-  label: string
-  active: boolean
-  onClick: () => void
-}) {
-  return (
-    <button
-      onClick={onClick}
-      aria-pressed={active}
-      style={{
-        flexShrink: 0,
-        scrollSnapAlign: 'start',
-        fontFamily: 'var(--font-body)',
-        fontSize: '13px',
-        fontWeight: 500,
-        whiteSpace: 'nowrap',
-        padding: '7px 14px',
-        borderRadius: 'var(--radius-pill)',
-        cursor: 'pointer',
-        border: `1px solid ${active ? 'var(--color-brand)' : 'var(--color-border)'}`,
-        background: active ? 'var(--color-brand)' : 'var(--color-surface-raised)',
-        color: active ? 'white' : 'var(--color-ink-secondary)',
-        transition: `background var(--duration-fast) var(--ease-standard),
-                     color var(--duration-fast) var(--ease-standard),
-                     border-color var(--duration-fast) var(--ease-standard)`,
-      }}
-      onMouseEnter={e => {
-        if (active) return
-        e.currentTarget.style.background = 'var(--color-surface-sunken)'
-        e.currentTarget.style.color = 'var(--color-ink)'
-      }}
-      onMouseLeave={e => {
-        if (active) return
-        e.currentTarget.style.background = 'var(--color-surface-raised)'
-        e.currentTarget.style.color = 'var(--color-ink-secondary)'
-      }}
-    >
-      {label}
-    </button>
-  )
-}
-
-const RAIL_LIMIT = 12
+const pageShell: React.CSSProperties = { maxWidth: '1120px', margin: '0 auto', padding: '0 20px 112px' }
 
 export default function Home() {
+  // useSearchParams() opts this subtree into client rendering; `next build`
+  // requires the Suspense boundary (see CLAUDE.md gotchas).
+  return (
+    <Suspense
+      fallback={
+        <main style={{ minHeight: '100vh', background: 'var(--color-canvas)' }}>
+          <div style={pageShell}>
+            <AppNav />
+            <ResultsSkeleton view="grid" />
+          </div>
+        </main>
+      }
+    >
+      <HomeInner />
+    </Suspense>
+  )
+}
+
+function HomeInner() {
   const router = useRouter()
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false)
-  // Which view the add panel opens on — 'drafts' when arriving via the
-  // unfinished-recipes banner.
-  const [addModalView, setAddModalView] = useState<'form' | 'drafts'>('form')
-  const [query, setQuery] = useState('')
-  const [activeTag, setActiveTag] = useState<string>('all')
+  const queryClient = useQueryClient()
+  const searchParams = useSearchParams()
   const { data: currentUser } = useCurrentUser()
 
-  const { data: recipes, isLoading } = useQuery<Recipe[]>({
-    queryKey: ['recipes'],
-    queryFn: getRecipes,
-  })
+  // ── Library state, mirrored into the URL so Back / reload / sharing a link
+  //    all land on the same view ──────────────────────────────────────────
+  const [filters, setFilters] = useState<LibraryFilters>(() => filtersFromParams(new URLSearchParams(searchParams.toString())))
+  const [view, changeView] = useHomeView()
+  const [tagsExpanded, setTagsExpanded] = useState(false)
+  const [visible, setVisible] = useState(PAGE_SIZE)
 
-  // Unfinished recipes the user autosaved earlier. Surfaced on the home page
-  // so a draft doesn't quietly rot behind the add button.
+  const [addOpen, setAddOpen] = useState(false)
+  const [addView, setAddView] = useState<'form' | 'drafts'>('form')
+  const [addTab, setAddTab] = useState<TabMode | undefined>(undefined)
+
+  const searchRef = useRef<HTMLInputElement>(null)
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const stuckSentinelRef = useRef<HTMLDivElement>(null)
+  const loadMoreRef = useRef<HTMLDivElement>(null)
+  const [stuck, setStuck] = useState(false)
+
+  // (Grid vs list is a per-device preference kept in localStorage, not the URL.)
+
+  // State → URL. Debounced so typing doesn't hammer history.replaceState
+  // (Safari throttles it), and replace rather than push so Back leaves the page.
+  const search = filtersToSearch(filters, null)
+  const paramString = searchParams.toString()
+  // The query string this page itself last wrote, so the URL → state sync below
+  // can tell our own echo apart from a real navigation (and never rewinds a
+  // half-typed search to an older value).
+  const [written, setWritten] = useState(paramString)
+  const [seenParams, setSeenParams] = useState(paramString)
+  useEffect(() => {
+    rememberHomeSearch(search)
+    const t = setTimeout(() => {
+      const next = search.replace(/^\?/, '')
+      setWritten(next)
+      if (window.location.search !== search) {
+        window.history.replaceState(window.history.state, '', `/${search}`)
+      }
+    }, 250)
+    return () => clearTimeout(t)
+  }, [search])
+
+  // URL → state, for navigations that land here with new params while mounted
+  // (e.g. "Recipes" in the nav resetting the view). Adjusted during render, the
+  // React-recommended way to derive state from a changed input.
+  if (paramString !== seenParams) {
+    setSeenParams(paramString)
+    if (paramString !== written) {
+      setWritten(paramString)
+      setFilters(filtersFromParams(new URLSearchParams(paramString)))
+      setVisible(PAGE_SIZE)
+    }
+  }
+
+  const patch = useCallback((p: Partial<LibraryFilters>) => {
+    setFilters(f => ({ ...f, ...p }))
+    setVisible(PAGE_SIZE)
+    // Changing filters from deep in the list (the toolbar is sticky) would leave
+    // you mid-way through the new results — jump back to their start.
+    const sentinel = stuckSentinelRef.current
+    if (sentinel && sentinel.getBoundingClientRect().top < 0) {
+      window.scrollTo({ top: sentinel.getBoundingClientRect().top + window.scrollY })
+    }
+  }, [])
+
+  const toggleTag = (tag: string) =>
+    patch({ tags: filters.tags.includes(tag) ? filters.tags.filter(t => t !== tag) : [...filters.tags, tag] })
+
+  const clearFiltersOnly = () => patch({ tags: [], maxTime: null, withNotes: false, pinnedOnly: false })
+  const clearAll = () => patch({ query: '', tags: [], maxTime: null, withNotes: false, pinnedOnly: false })
+
+  // ── Data ─────────────────────────────────────────────────────────────
+  const { data: recipes, isLoading, error } = useQuery<Recipe[], Error & { response?: { status?: number } }>({
+    queryKey: ['recipes'],
+    queryFn: getAllRecipes as () => Promise<Recipe[]>,
+    // An expired session won't fix itself; anything else gets a couple of tries.
+    retry: (failures, err) => err.response?.status !== 401 && failures < 2,
+  })
   const { data: drafts } = useQuery<RecipeDraftSummary[]>({
     queryKey: DRAFTS_QUERY_KEY,
     queryFn: getRecipeDrafts,
   })
   const draftCount = drafts?.length ?? 0
 
-  // Top tags by frequency → drives the chip row and the per-collection rails.
-  const topTags = useMemo(() => {
-    if (!recipes) return [] as string[]
-    const counts = new Map<string, number>()
-    for (const r of recipes) {
-      for (const t of r.tags ?? []) {
-        if (!t.name) continue
-        counts.set(t.name, (counts.get(t.name) ?? 0) + 1)
-      }
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([name]) => name)
-  }, [recipes])
+  // Typing stays responsive on big libraries: filtering trails the keystroke.
+  const deferredQuery = useDeferredValue(filters.query)
+  const activeFilters = useMemo(() => ({ ...filters, query: deferredQuery }), [filters, deferredQuery])
+  const words = useMemo(() => queryWords(deferredQuery), [deferredQuery])
 
-  const distinctTagCount = topTags.length
+  const { pinned, isLoaded: pinsLoaded } = usePinnedIds()
+  const { recipes: results, level } = useMemo(
+    () => searchLibrary(recipes ?? [], activeFilters, pinned),
+    [recipes, activeFilters, pinned],
+  )
 
-  const isFiltering = query.trim() !== '' || activeTag !== 'all'
+  // A filter left on can hide the very recipe being searched for. When the whole
+  // library has a better answer than the filtered view, say so and offer it.
+  const hasOtherFilters = filters.tags.length > 0 || filters.maxTime !== null || filters.withNotes || filters.pinnedOnly
+  const hiddenMatches = useMemo(() => {
+    if (!recipes || !hasOtherFilters || !words.length) return 0
+    const all = searchLibrary(recipes, { query: deferredQuery, tags: [], maxTime: null, withNotes: false, pinnedOnly: false, sort: null })
+    const rank: Record<MatchLevel, number> = { exact: 0, close: 1, partial: 2 }
+    const better = results.length === 0 || rank[all.level] < rank[level]
+    return better ? all.recipes.length : 0
+  }, [recipes, hasOtherFilters, words, deferredQuery, results, level])
 
-  // Grid mode: apply both the search predicate and the active collection.
-  const gridRecipes = useMemo(() => {
-    if (!recipes) return [] as Recipe[]
-    const q = query.trim().toLowerCase()
-    return recipes.filter(r => {
-      if (activeTag !== 'all' && !r.tags?.some(t => t.name === activeTag)) return false
-      if (!q) return true
-      if (r.title?.toLowerCase().includes(q)) return true
-      if (r.description?.toLowerCase().includes(q)) return true
-      if (r.tags?.some(t => t.name?.toLowerCase().includes(q))) return true
-      return false
-    })
-  }, [recipes, query, activeTag])
+  // Chips keep one stable order (library-wide popularity) so nothing jumps
+  // under the cursor; the counts are faceted — how many of the *current*
+  // results carry each tag — and a tag that would empty the page is disabled.
+  const globalTags = useMemo(() => (recipes ? tagCounts(recipes).map(([t]) => t) : []), [recipes])
+  const facetCounts = useMemo(() => new Map(tagCounts(results)), [results])
 
-  // Discover mode: the set of rails to render.
-  const rails = useMemo(() => {
-    if (!recipes || recipes.length < 2) return [] as Array<{
-      key: string; title: string; icon: LucideIcon; accent: 'brand' | 'sage'; items: Recipe[]; tag?: string
-    }>
-    const out: Array<{ key: string; title: string; icon: LucideIcon; accent: 'brand' | 'sage'; items: Recipe[]; tag?: string }> = []
+  const isFiltering =
+    filters.query.trim() !== '' || filters.tags.length > 0 || filters.maxTime !== null || filters.withNotes || filters.pinnedOnly
 
-    const fresh = [...recipes]
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .slice(0, RAIL_LIMIT)
-    if (fresh.length >= 2) out.push({ key: 'fresh', title: 'Fresh from the kitchen', icon: Sparkles, accent: 'brand', items: fresh })
-
-    const quick = recipes
-      .filter(r => { const t = totalTime(r); return t > 0 && t <= 30 })
-      .sort((a, b) => totalTime(a) - totalTime(b))
-      .slice(0, RAIL_LIMIT)
-    if (quick.length >= 2) out.push({ key: 'quick', title: 'Quick tonight', icon: Zap, accent: 'brand', items: quick })
-
-    const favorites = recipes
-      .filter(r => (r.annotations?.length ?? 0) > 0)
-      .sort((a, b) => (b.annotations?.length ?? 0) - (a.annotations?.length ?? 0))
-      .slice(0, RAIL_LIMIT)
-    if (favorites.length >= 2) out.push({ key: 'favorites', title: 'Family favorites', icon: Heart, accent: 'sage', items: favorites })
-
-    // Up to 5 collection rails, only tags with enough recipes to be worth a row.
-    for (const tag of topTags) {
-      if (out.filter(r => r.tag).length >= 5) break
-      const items = recipes.filter(r => r.tags?.some(t => t.name === tag)).slice(0, RAIL_LIMIT)
-      if (items.length >= 2) out.push({ key: `tag:${tag}`, title: tag, icon: TagIcon, accent: 'sage', items, tag })
-    }
-
-    return out
-  }, [recipes, topTags])
-
-  const lastAdded = useMemo(() => {
-    if (!recipes || recipes.length === 0) return ''
-    const newest = recipes.reduce((acc, r) =>
-      new Date(r.created_at).getTime() > new Date(acc.created_at).getTime() ? r : acc
-    )
-    return relativeTime(newest.created_at)
-  }, [recipes])
-
-  const surpriseMe = () => {
-    if (!recipes || recipes.length === 0) return
-    const pick = recipes[Math.floor(Math.random() * recipes.length)]
-    router.push(`/recipe/${pick.id}`)
-  }
-
-  const clearFilters = () => {
-    setQuery('')
-    setActiveTag('all')
-  }
-
+  // While browsing, pinned recipes get their own shelf above everything else.
+  // (searchLibrary already puts them first; this just splits the two groups.)
+  const pinnedResults = useMemo(() => results.filter(r => pinned.has(r.id)), [results, pinned])
+  const otherResults = useMemo(() => results.filter(r => !pinned.has(r.id)), [results, pinned])
+  const pinnedCount = useMemo(() => (recipes ?? []).filter(r => pinned.has(r.id)).length, [recipes, pinned])
+  const mainList = isFiltering ? results : otherResults
+  const sort = effectiveSort(activeFilters)
   const recipeCount = recipes?.length ?? 0
-  const firstName = firstNameOf(currentUser?.display_name)
+
+  // ── Sticky toolbar: show its shadow only once it's actually stuck ────────
+  const hasToolbar = isLoading || recipeCount > 0
+  useEffect(() => {
+    const el = stuckSentinelRef.current
+    if (!el) return
+    const io = new IntersectionObserver(([e]) => setStuck(!e.isIntersecting), { threshold: 0 })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [hasToolbar])
+
+  // ── Progressive rendering: 48 at a time, more as you near the end ───────
+  // Re-observed after every batch, so a sentinel still in range loads the next.
+  const hasMore = mainList.length > visible
+  useEffect(() => {
+    const el = loadMoreRef.current
+    if (!el) return
+    const io = new IntersectionObserver(([e]) => {
+      if (e.isIntersecting) setVisible(v => v + PAGE_SIZE)
+    }, { rootMargin: '600px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [hasMore, visible])
+
+  /** Bring the library to the top of the screen so results show as you type. */
+  const focusSearch = useCallback(() => {
+    const input = searchRef.current
+    if (!input) return
+    const bar = toolbarRef.current
+    if (bar && bar.getBoundingClientRect().top > 8) {
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      bar.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
+    }
+    input.focus({ preventScroll: true })
+  }, [])
+
+  // "/" jumps to search from anywhere on the page.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
+      if (addOpen || isTypingTarget(e.target)) return
+      e.preventDefault()
+      focusSearch()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [addOpen, focusSearch])
+
+  const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      if (filters.query) patch({ query: '' })
+      else e.currentTarget.blur()
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      // One match: go straight to it. Several: put the phone keyboard away so
+      // they can be seen, rather than guessing. Searched afresh because
+      // `results` trails fast typing.
+      const { recipes: hits, level: found } = searchLibrary(recipes ?? [], filters, pinned)
+      if (filters.query.trim() && hits.length === 1 && found !== 'partial') router.push(`/recipe/${hits[0].id}`)
+      else e.currentTarget.blur()
+    }
+  }
+
+  const openAdd = (tab?: TabMode, v: 'form' | 'drafts' = 'form') => {
+    setAddTab(tab)
+    setAddView(v)
+    setAddOpen(true)
+  }
+
+  const surprise = () => {
+    const pool = results.length ? results : recipes ?? []
+    if (!pool.length) return
+    router.push(`/recipe/${pool[Math.floor(Math.random() * pool.length)].id}`)
+  }
+
+  const firstName = currentUser?.display_name?.trim().split(/\s+/)[0] ?? ''
+  // Collapsed: the top tags, plus any selected tag from further down the list.
+  const tagsShown = tagsExpanded
+    ? globalTags
+    : globalTags.filter((t, i) => i < INLINE_TAGS || filters.tags.includes(t))
 
   return (
     <main style={{ minHeight: '100vh', background: 'var(--color-canvas)', color: 'var(--color-ink)' }}>
-      <div style={{ maxWidth: '1040px', margin: '0 auto', padding: '0 24px 96px' }}>
-
+      <div style={pageShell}>
         <AppNav />
 
-        {/* Greeting */}
-        {recipeCount > 0 && (
-          <section style={{ marginBottom: '28px', display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: '16px' }}>
-            <div>
-              <h1
-                style={{
-                  fontFamily: 'var(--font-display)',
-                  fontSize: 'clamp(1.75rem, 4vw, 2.25rem)',
-                  fontWeight: 600,
-                  color: 'var(--color-ink)',
-                  letterSpacing: 'var(--tracking-tight)',
-                  lineHeight: 1.1,
-                  margin: 0,
-                }}
-              >
-                {greetingFor(new Date())}{firstName ? `, ${firstName}` : ''}.
-              </h1>
-              <p style={{ fontSize: '14px', color: 'var(--color-ink-secondary)', marginTop: '8px' }}>
-                {recipeCount} {recipeCount === 1 ? 'recipe' : 'recipes'} on the shelf
-                {distinctTagCount > 0 && ` · ${distinctTagCount} ${distinctTagCount === 1 ? 'collection' : 'collections'}`}
-                {lastAdded && ` · last added ${lastAdded}`}
-              </p>
-            </div>
-
-            <button
-              onClick={surpriseMe}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '7px',
-                fontFamily: 'var(--font-body)',
-                fontSize: '13px',
-                fontWeight: 500,
-                color: 'var(--color-brand-text)',
-                background: 'var(--color-brand-muted)',
-                border: '1px solid transparent',
-                borderRadius: 'var(--radius-pill)',
-                padding: '9px 16px',
-                cursor: 'pointer',
-                transition: `background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard)`,
-              }}
-              onMouseEnter={e => { e.currentTarget.style.background = 'var(--color-brand)'; e.currentTarget.style.color = 'white' }}
-              onMouseLeave={e => { e.currentTarget.style.background = 'var(--color-brand-muted)'; e.currentTarget.style.color = 'var(--color-brand-text)' }}
-            >
-              <Shuffle size={14} />
-              Surprise me
-            </button>
-          </section>
-        )}
-
-        {/* Unfinished drafts */}
-        {draftCount > 0 && (
-          <button
-            onClick={() => { setAddModalView('drafts'); setIsAddModalOpen(true) }}
+        {/* ── Header: greeting + the ways in ─────────────────────────── */}
+        <section style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px 20px', marginBottom: '6px' }}>
+          <h1
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              width: '100%',
-              marginBottom: '16px',
-              padding: '12px 16px',
-              background: 'var(--color-surface-raised)',
-              border: '1px dashed var(--color-border)',
-              borderRadius: 'var(--radius-xl)',
-              cursor: 'pointer',
-              textAlign: 'left',
-              color: 'var(--color-ink-secondary)',
-              fontSize: '14px',
-              transition: `border-color var(--duration-fast) var(--ease-standard),
-                           background var(--duration-fast) var(--ease-standard)`,
-            }}
-            onMouseEnter={e => {
-              e.currentTarget.style.borderColor = 'var(--color-brand)'
-              e.currentTarget.style.background = 'var(--color-brand-muted)'
-            }}
-            onMouseLeave={e => {
-              e.currentTarget.style.borderColor = 'var(--color-border)'
-              e.currentTarget.style.background = 'var(--color-surface-raised)'
+              fontFamily: 'var(--font-display)',
+              fontSize: 'clamp(1.35rem, 3.5vw, 2.1rem)',
+              fontWeight: 600,
+              letterSpacing: 'var(--tracking-tight)',
+              lineHeight: 1.15,
+              margin: 0,
+              minWidth: 0,
             }}
           >
-            <FileText size={16} style={{ color: 'var(--color-brand)', flexShrink: 0 }} />
-            <span style={{ flex: 1, minWidth: 0 }}>
-              {draftCount === 1
-                ? <>You have <strong style={{ fontWeight: 600, color: 'var(--color-ink)' }}>an unfinished recipe</strong></>
-                : <><strong style={{ fontWeight: 600, color: 'var(--color-ink)' }}>{draftCount} unfinished recipes</strong> waiting</>}
-            </span>
-            <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--color-brand)', whiteSpace: 'nowrap' }}>
-              Pick up where you left off
-            </span>
-          </button>
-        )}
+            {greetingFor(new Date())}{firstName ? `, ${firstName}` : ''}.
+          </h1>
 
-        {/* Search */}
-        <section style={{ marginBottom: '16px', position: 'relative' }}>
-          <Search
-            size={18}
-            style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-ink-muted)', pointerEvents: 'none' }}
-          />
-          <input
-            type="search"
-            placeholder="Search family recipes..."
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '14px 16px 14px 44px',
-              background: 'var(--color-surface-raised)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-xl)',
-              fontSize: '15px',
-              color: 'var(--color-ink)',
-              outline: 'none',
-              boxSizing: 'border-box',
-              transition: `border-color var(--duration-fast) var(--ease-standard),
-                           box-shadow var(--duration-fast) var(--ease-standard)`,
-            }}
-            onFocus={e => {
-              e.currentTarget.style.borderColor = 'var(--color-brand)'
-              e.currentTarget.style.boxShadow = '0 0 0 3px oklch(55% 0.16 34 / 0.15)'
-            }}
-            onBlur={e => {
-              e.currentTarget.style.borderColor = 'var(--color-border)'
-              e.currentTarget.style.boxShadow = 'none'
-            }}
-          />
+          {/* Phones: icons only, so they share the greeting's line. */}
+          <div role="group" aria-label="Add a recipe" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            {draftCount > 0 && (
+              <button className="h-btn h-btn--soft" onClick={() => openAdd(undefined, 'drafts')} aria-label={draftCount === 1 ? 'Resume draft' : `${draftCount} drafts`}>
+                <FileText size={14} />
+                <span className="sm:hidden">{draftCount}</span>
+                <span className="hidden sm:inline">{draftCount === 1 ? 'Resume draft' : `${draftCount} drafts`}</span>
+              </button>
+            )}
+            <button className="h-btn h-btn--compact" onClick={() => openAdd('url')} aria-label="Import link" title="Paste a link from any recipe site">
+              <Link2 size={15} /> <span className="hidden sm:inline">Import link</span>
+            </button>
+            {!DEMO_MODE && (
+              <button className="h-btn h-btn--compact" onClick={() => openAdd('photo')} aria-label="Scan photo" title="Snap a recipe card or cookbook page">
+                <Camera size={15} /> <span className="hidden sm:inline">Scan photo</span>
+              </button>
+            )}
+            <button className="h-btn h-btn--primary hidden sm:inline-flex" onClick={() => openAdd('manual')}>
+              <Plus size={15} /> New recipe
+            </button>
+          </div>
         </section>
 
-        {/* Collection chips */}
-        {topTags.length > 0 && (
-          <section
-            className="no-scrollbar"
-            style={{
-              display: 'flex',
-              gap: '8px',
-              overflowX: 'auto',
-              scrollSnapType: 'x proximity',
-              marginBottom: '32px',
-              paddingBottom: '2px',
-            }}
-          >
-            <CollectionChip label="All" active={activeTag === 'all'} onClick={() => setActiveTag('all')} />
-            {topTags.map(tag => (
-              <CollectionChip key={tag} label={tag} active={activeTag === tag} onClick={() => setActiveTag(tag)} />
-            ))}
-          </section>
-        )}
-
-        {/* Body */}
-        {isLoading ? (
-          <div style={{ columns: '1', gap: '20px' }} className="sm:columns-2 lg:columns-3">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <SkeletonCard key={i} />
-            ))}
-          </div>
-        ) : !recipes || recipes.length === 0 ? (
-          /* Empty state */
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '64px 24px', textAlign: 'center' }}>
-            <div
-              style={{
-                width: '72px',
-                height: '72px',
-                borderRadius: 'var(--radius-lg)',
-                background: 'var(--color-brand-muted)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginBottom: '20px',
-              }}
-            >
-              <BookOpen size={32} style={{ color: 'var(--color-brand)' }} strokeWidth={1.5} />
-            </div>
-            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '22px', fontWeight: 600, color: 'var(--color-ink)', marginBottom: '8px' }}>
-              Your hearth is waiting
-            </h2>
-            <p style={{ fontSize: '15px', color: 'var(--color-ink-secondary)', maxWidth: '320px', lineHeight: 1.6, marginBottom: '20px' }}>
-              Add your first recipe — by hand, from a URL, or by scanning a recipe card.
-            </p>
-            <button
-              onClick={() => { setAddModalView('form'); setIsAddModalOpen(true) }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                fontSize: '14px',
-                fontWeight: 500,
-                color: 'var(--color-brand)',
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-md)',
-                transition: `background var(--duration-fast) var(--ease-standard)`,
-              }}
-              onMouseEnter={e => { e.currentTarget.style.background = 'var(--color-brand-muted)' }}
-              onMouseLeave={e => { e.currentTarget.style.background = 'none' }}
-            >
-              <Plus size={16} /> Add your first recipe
-            </button>
-          </div>
-        ) : isFiltering || rails.length === 0 ? (
-          /* Grid mode (search / collection filter, or too few recipes for rails) */
-          <>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '18px' }}>
-              <p style={{ fontSize: '13px', color: 'var(--color-ink-muted)', margin: 0 }}>
-                {gridRecipes.length} {gridRecipes.length === 1 ? 'recipe' : 'recipes'}
-                {activeTag !== 'all' && ` in ${activeTag}`}
-                {query.trim() && ` matching “${query.trim()}”`}
-              </p>
-              {isFiltering && (
-                <button
-                  onClick={clearFilters}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    fontSize: '13px',
-                    fontWeight: 500,
-                    color: 'var(--color-ink-secondary)',
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    padding: '6px 8px',
-                    borderRadius: 'var(--radius-md)',
-                    transition: `color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard)`,
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.color = 'var(--color-brand)'; e.currentTarget.style.background = 'var(--color-surface-sunken)' }}
-                  onMouseLeave={e => { e.currentTarget.style.color = 'var(--color-ink-secondary)'; e.currentTarget.style.background = 'none' }}
-                >
-                  <X size={13} /> Clear
-                </button>
-              )}
-            </div>
-
-            {gridRecipes.length === 0 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '56px 24px', textAlign: 'center' }}>
-                <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 600, color: 'var(--color-ink)', marginBottom: '8px' }}>
-                  Nothing here yet
-                </h2>
-                <p style={{ fontSize: '14px', color: 'var(--color-ink-secondary)', maxWidth: '340px', lineHeight: 1.6 }}>
-                  {query.trim()
-                    ? `No recipes match “${query.trim()}”${activeTag !== 'all' ? ` in ${activeTag}` : ''}.`
-                    : `No recipes in ${activeTag} yet.`}{' '}
-                  Try a different word, or clear the filters to see everything.
-                </p>
-              </div>
-            ) : (
-              <div style={{ columns: '1', gap: '20px' }} className="sm:columns-2 lg:columns-3">
-                {gridRecipes.map(r => (
-                  <GridCard key={r.id} recipe={r} />
-                ))}
-              </div>
-            )}
-          </>
+        {error && !recipes ? (
+          <LoadFailed
+            signedOut={error.response?.status === 401}
+            onRetry={() => queryClient.refetchQueries({ type: 'active' })}
+          />
+        ) : !isLoading && recipeCount === 0 ? (
+          <EmptyLibrary onAdd={openAdd} />
         ) : (
-          /* Discover mode (default browse) */
-          <div>
-            {rails.map(rail => (
-              <Rail
-                key={rail.key}
-                title={rail.title}
-                icon={rail.icon}
-                accent={rail.accent}
-                items={rail.items}
-                onSeeAll={rail.tag ? () => setActiveTag(rail.tag!) : undefined}
-              />
-            ))}
-          </div>
+          <>
+            {/* ── Library: search sits right under the header, above the fold
+                 on every screen; it sticks to the top while you scroll ───── */}
+            <section aria-label="Recipe library">
+              <div ref={stuckSentinelRef} aria-hidden style={{ height: 1 }} />
+              <div
+                ref={toolbarRef}
+                style={{
+                  position: 'sticky',
+                  top: 0,
+                  zIndex: 20,
+                  margin: '0 -20px',
+                  padding: '10px 20px 10px',
+                  background: 'var(--color-canvas)',
+                  borderBottom: `1px solid ${stuck ? 'var(--color-border-subtle)' : 'transparent'}`,
+                  boxShadow: stuck ? 'var(--shadow-sm)' : 'none',
+                  transition: 'box-shadow var(--duration-base) var(--ease-standard), border-color var(--duration-base) var(--ease-standard)',
+                  scrollMarginTop: 0,
+                }}
+              >
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+                    <Search
+                      size={18}
+                      aria-hidden
+                      style={{ position: 'absolute', left: '15px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-ink-muted)', pointerEvents: 'none' }}
+                    />
+                    <input
+                      ref={searchRef}
+                      type="search"
+                      className="h-search"
+                      aria-label="Search recipes by name, ingredient or tag"
+                      placeholder="Recipe or ingredient…"
+                      value={filters.query}
+                      onChange={e => patch({ query: e.target.value })}
+                      onKeyDown={onSearchKey}
+                      onFocus={() => {
+                        const bar = toolbarRef.current
+                        if (bar && bar.getBoundingClientRect().top > 8 && window.innerWidth < 768) focusSearch()
+                      }}
+                      enterKeyHint="search"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <span style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center' }}>
+                      {filters.query ? (
+                        <button
+                          className="h-btn h-btn--ghost h-btn--icon"
+                          style={{ width: 30, height: 30 }}
+                          aria-label="Clear search"
+                          onClick={() => { patch({ query: '' }); searchRef.current?.focus() }}
+                        >
+                          <X size={15} />
+                        </button>
+                      ) : (
+                        <kbd className="h-kbd hidden sm:inline" style={{ marginRight: '8px' }} title="Press / to search">/</kbd>
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    className="h-btn h-btn--compact"
+                    style={{ height: 44 }}
+                    onClick={surprise}
+                    disabled={!results.length}
+                    aria-label="Surprise me"
+                    title={isFiltering ? 'Open a random recipe from these results' : 'Open a random recipe'}
+                  >
+                    <Shuffle size={16} /> <span className="hidden sm:inline">Surprise me</span>
+                  </button>
+                  {/* Only once the header's own New recipe button has scrolled away. */}
+                  {stuck && (
+                    <button className="h-btn h-btn--primary h-btn--icon hidden sm:inline-flex" style={{ width: 44, height: 44 }} onClick={() => openAdd('manual')} aria-label="New recipe" title="New recipe">
+                      <Plus size={18} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Filter chips: quick filters, then tags (faceted, AND-combined).
+                     Time is one dropdown so tags are in reach without swiping. */}
+                <div
+                  role="group"
+                  aria-label="Filters"
+                  className={`no-scrollbar -mx-5 px-5 sm:mx-0 sm:px-0 ${tagsExpanded ? 'flex-wrap' : 'flex-nowrap overflow-x-auto sm:flex-wrap sm:overflow-visible'}`}
+                  style={{ display: 'flex', gap: '6px', marginTop: '10px', paddingBottom: '1px' }}
+                >
+                  <button
+                    className="h-chip"
+                    aria-pressed={filters.pinnedOnly}
+                    disabled={!filters.pinnedOnly && pinnedCount === 0}
+                    title={pinnedCount === 0 ? 'Pin recipes to filter by them' : undefined}
+                    onClick={() => patch({ pinnedOnly: !filters.pinnedOnly })}
+                  >
+                    <Pin size={13} /> Pinned
+                  </button>
+                  <select
+                    className="h-chip h-chip--select"
+                    aria-label="Total time"
+                    data-active={filters.maxTime !== null}
+                    value={filters.maxTime ?? ''}
+                    onChange={e => patch({ maxTime: e.target.value ? (Number(e.target.value) as TimeLimit) : null })}
+                  >
+                    <option value="">Any time</option>
+                    {TIME_LIMITS.map(t => <option key={t} value={t}>{timeLimitLabel(t)}</option>)}
+                  </select>
+                  {globalTags.length > INLINE_TAGS && (
+                    <button
+                      className="h-chip"
+                      style={{ borderStyle: 'dashed' }}
+                      aria-expanded={tagsExpanded}
+                      onClick={() => setTagsExpanded(x => !x)}
+                    >
+                      {tagsExpanded ? <>Fewer tags <ChevronUp size={13} /></> : <>All {globalTags.length} tags <ChevronDown size={13} /></>}
+                    </button>
+                  )}
+                  <button className="h-chip" aria-pressed={filters.withNotes} onClick={() => patch({ withNotes: !filters.withNotes })}>
+                    <NotebookPen size={13} /> Family notes
+                  </button>
+                  <span aria-hidden style={{ width: 1, alignSelf: 'stretch', margin: '4px 4px', background: 'var(--color-border)', flexShrink: 0 }} />
+                  {tagsShown.map(tag => {
+                    const selected = filters.tags.includes(tag)
+                    const count = facetCounts.get(tag) ?? 0
+                    return (
+                      <button
+                        key={tag}
+                        className="h-chip"
+                        aria-pressed={selected}
+                        disabled={!selected && count === 0}
+                        title={!selected && count === 0 ? 'No recipes match this together with your other filters' : undefined}
+                        onClick={() => toggleTag(tag)}
+                      >
+                        {tag}
+                        {!selected && count > 0 && <span className="h-chip__count">{count}</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {isLoading ? (
+                <div style={{ marginTop: 18 }}><ResultsSkeleton view={view} /></div>
+              ) : (
+                <>
+                  {/* Browsing: favourites, then what you last opened, then everything. */}
+                  {!isFiltering && (
+                    <>
+                      {pinnedResults.length > 0 ? (
+                        <div style={{ marginTop: 14 }}>
+                          <SectionHeading icon={<Pin size={15} fill="currentColor" />} title="Pinned" count={pinnedResults.length} />
+                          <PinnedRecipes recipes={pinnedResults} />
+                        </div>
+                      ) : pinsLoaded && <PinHint />}
+                      <div style={{ marginTop: 14 }}>
+                        <RecentlyViewed recipes={otherResults} />
+                      </div>
+                    </>
+                  )}
+
+                  {/* What's listed, and how it's sorted and laid out */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px 12px', margin: isFiltering ? '12px 0' : '20px 0 12px' }}>
+                    <div aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      {isFiltering ? (
+                        <>
+                          <SectionHeading title={`${results.length} ${results.length === 1 ? 'recipe' : 'recipes'}`} flush />
+                          <button className="h-btn h-btn--ghost" style={{ height: 32, padding: '0 8px' }} onClick={clearAll}>
+                            <X size={13} /> Clear
+                          </button>
+                        </>
+                      ) : (
+                        <SectionHeading title={pinnedResults.length ? 'More recipes' : 'All recipes'} count={otherResults.length} flush />
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <label className="sr-only" htmlFor="sort-select">Sort recipes</label>
+                      <select
+                        id="sort-select"
+                        className="h-select"
+                        value={sort}
+                        onChange={e => patch({ sort: e.target.value as SortKey })}
+                      >
+                        {(Object.keys(SORT_LABELS) as SortKey[])
+                          .filter(k => k !== 'match' || filters.query.trim())
+                          .map(k => <option key={k} value={k}>{SORT_LABELS[k]}</option>)}
+                      </select>
+                      <div
+                        role="group"
+                        aria-label="Layout"
+                        style={{ display: 'inline-flex', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-pill)', padding: 2, background: 'var(--color-surface-raised)' }}
+                      >
+                        {([['grid', LayoutGrid, 'Cards'], ['list', List, 'Compact list']] as const).map(([v, Icon, label]) => (
+                          <button
+                            key={v}
+                            className="h-btn h-btn--ghost h-btn--icon"
+                            style={{
+                              width: 30, height: 30,
+                              background: view === v ? 'var(--color-brand-muted)' : undefined,
+                              color: view === v ? 'var(--color-brand-text)' : undefined,
+                            }}
+                            aria-pressed={view === v}
+                            aria-label={label}
+                            title={label}
+                            onClick={() => changeView(v)}
+                          >
+                            <Icon size={15} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {hiddenMatches > 0 && (
+                    <div
+                      role="status"
+                      style={{
+                        display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 12px',
+                        margin: '0 0 14px', padding: '10px 14px', fontSize: '14px',
+                        background: 'var(--color-brand-muted)', color: 'var(--color-brand-text)', borderRadius: 'var(--radius-lg)',
+                      }}
+                    >
+                      <span>
+                        Your filters are hiding {hiddenMatches === 1 ? 'a recipe that matches' : `${hiddenMatches} recipes that match`} “{deferredQuery.trim()}”.
+                      </span>
+                      <button className="h-btn" style={{ height: 32 }} onClick={clearFiltersOnly}>
+                        Show {hiddenMatches === 1 ? 'it' : 'them'}
+                      </button>
+                    </div>
+                  )}
+
+                  {results.length === 0 ? (
+                    <NoResults filters={filters} onPatch={patch} onToggleTag={toggleTag} onClear={clearAll} />
+                  ) : (
+                    <>
+                      <LooseMatchNote level={level} query={deferredQuery.trim()} />
+                      <RecipeResults recipes={mainList.slice(0, visible)} view={view} words={words} activeTags={filters.tags} pinned={pinned} />
+                      {mainList.length > visible && (
+                        <div ref={loadMoreRef} style={{ display: 'flex', justifyContent: 'center', marginTop: '24px' }}>
+                          <button className="h-btn" onClick={() => setVisible(v => v + PAGE_SIZE)}>
+                            Show more ({mainList.length - visible} left)
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </section>
+          </>
         )}
       </div>
 
-      {/* FAB */}
+      {/* Phones: thumb-reach add button (the header/toolbar buttons cover larger screens). */}
       <button
-        onClick={() => { setAddModalView('form'); setIsAddModalOpen(true) }}
+        onClick={() => openAdd('manual')}
+        aria-label="New recipe"
+        className="flex sm:hidden focus-ring"
         style={{
           position: 'fixed',
-          bottom: '24px',
-          right: '24px',
+          bottom: 'calc(20px + env(safe-area-inset-bottom))',
+          right: '20px',
           zIndex: 30,
           width: '56px',
           height: '56px',
           borderRadius: 'var(--radius-pill)',
           background: 'var(--color-brand)',
-          color: 'white',
+          color: 'var(--color-canvas)',
           border: 'none',
           cursor: 'pointer',
-          display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           boxShadow: 'var(--shadow-brand)',
-          transition: `background var(--duration-fast) var(--ease-spring),
-                       box-shadow var(--duration-fast) var(--ease-spring),
-                       transform var(--duration-fast) var(--ease-spring)`,
-          outline: 'none',
         }}
-        onMouseEnter={e => {
-          e.currentTarget.style.background = 'var(--color-brand-hover)'
-          e.currentTarget.style.boxShadow = '0 6px 24px oklch(55% 0.16 34 / 0.35)'
-          e.currentTarget.style.transform = 'scale(1.05)'
-        }}
-        onMouseLeave={e => {
-          e.currentTarget.style.background = 'var(--color-brand)'
-          e.currentTarget.style.boxShadow = 'var(--shadow-brand)'
-          e.currentTarget.style.transform = 'scale(1)'
-        }}
-        onMouseDown={e => { e.currentTarget.style.transform = 'scale(0.97)' }}
-        onMouseUp={e => { e.currentTarget.style.transform = 'scale(1.05)' }}
-        aria-label="Add recipe"
       >
         <Plus size={24} strokeWidth={2} />
       </button>
 
-      <AddRecipeModal
-        isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        initialView={addModalView}
-      />
+      <AddRecipeModal isOpen={addOpen} onClose={() => setAddOpen(false)} initialView={addView} initialTab={addTab} />
     </main>
+  )
+}
+
+function SectionHeading({ title, count, icon, flush = false }: { title: string; count?: number; icon?: React.ReactNode; flush?: boolean }) {
+  return (
+    <h2
+      style={{
+        display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap',
+        margin: flush ? 0 : '0 0 10px',
+        fontFamily: 'var(--font-display)', fontSize: '19px', fontWeight: 600, letterSpacing: 'var(--tracking-tight)',
+      }}
+    >
+      {icon && <span style={{ color: 'var(--color-brand)', display: 'inline-flex' }}>{icon}</span>}
+      {title}
+      {count !== undefined && (
+        <span style={{ fontFamily: 'var(--font-body)', fontSize: '13px', fontWeight: 500, color: 'var(--color-ink-muted)' }}>{count}</span>
+      )}
+    </h2>
+  )
+}
+
+/** Says so when the search had to be loosened, so odd results aren't a mystery. */
+function LooseMatchNote({ level, query }: { level: MatchLevel; query: string }) {
+  if (level === 'exact' || !query) return null
+  return (
+    <p style={{ fontSize: '13.5px', color: 'var(--color-ink-secondary)', margin: '0 0 12px' }}>
+      {level === 'close'
+        ? <>Nothing spelled “{query}”. Showing the closest matches.</>
+        : <>Nothing matches all of “{query}”. Showing recipes that match part of it.</>}
+    </p>
+  )
+}
+
+/** The library didn't load. Never let this pass for an empty library. */
+function LoadFailed({ signedOut, onRetry }: { signedOut: boolean; onRetry: () => Promise<unknown> }) {
+  const [retrying, setRetrying] = useState(false)
+  return (
+    <section role="alert" style={{ padding: '56px 0', textAlign: 'center' }}>
+      <CloudOff size={28} strokeWidth={1.5} aria-hidden style={{ color: 'var(--color-ink-muted)', margin: '0 auto 14px' }} />
+      <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '22px', fontWeight: 600, margin: '0 0 6px' }}>
+        {signedOut ? 'You’ve been signed out' : 'Can’t load your recipes right now'}
+      </h2>
+      <p style={{ fontSize: '15px', color: 'var(--color-ink-secondary)', margin: '0 auto 20px', maxWidth: 380 }}>
+        {signedOut ? 'Sign in again to see the family’s recipes.' : 'Hestia isn’t answering. Check your connection, then try again.'}
+      </p>
+      {signedOut ? (
+        <Link href="/login" className="h-btn h-btn--primary">Sign in</Link>
+      ) : (
+        <button
+          className="h-btn h-btn--primary"
+          disabled={retrying}
+          onClick={async () => {
+            setRetrying(true)
+            try { await onRetry() } finally { setRetrying(false) }
+          }}
+        >
+          {retrying ? 'Trying…' : 'Try again'}
+        </button>
+      )}
+    </section>
+  )
+}
+
+/** Shown in the pinned shelf's place until something is pinned. */
+function PinHint() {
+  return (
+    <p
+      style={{
+        display: 'flex', alignItems: 'center', gap: '10px',
+        margin: '14px 0 0', padding: '10px 14px',
+        fontSize: '13.5px', color: 'var(--color-ink-secondary)',
+        border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-lg)',
+      }}
+    >
+      <Pin size={15} style={{ color: 'var(--color-brand)', flexShrink: 0 }} />
+      <span>
+        Pin the recipes you make most and they&rsquo;ll stay up here. Use the pin on any recipe card
+        <span className="hidden sm:inline"> (it shows when you hover)</span>.
+      </span>
+    </p>
+  )
+}
+
+function NoResults({
+  filters,
+  onPatch,
+  onToggleTag,
+  onClear,
+}: {
+  filters: LibraryFilters
+  onPatch: (p: Partial<LibraryFilters>) => void
+  onToggleTag: (t: string) => void
+  onClear: () => void
+}) {
+  // Offer each active constraint as a one-tap removal — the fastest way out of a dead end.
+  const constraints: Array<{ key: string; label: string; remove: () => void }> = [
+    ...(filters.query.trim() ? [{ key: 'q', label: `“${filters.query.trim()}”`, remove: () => onPatch({ query: '' }) }] : []),
+    ...filters.tags.map(t => ({ key: `t:${t}`, label: t, remove: () => onToggleTag(t) })),
+    ...(filters.maxTime ? [{ key: 'time', label: timeLimitLabel(filters.maxTime), remove: () => onPatch({ maxTime: null }) }] : []),
+    ...(filters.withNotes ? [{ key: 'notes', label: 'Family notes', remove: () => onPatch({ withNotes: false }) }] : []),
+    ...(filters.pinnedOnly ? [{ key: 'pinned', label: 'Pinned', remove: () => onPatch({ pinnedOnly: false }) }] : []),
+  ]
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '48px 20px', textAlign: 'center' }}>
+      <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 600, margin: '0 0 6px' }}>No recipes match</h3>
+      <p style={{ fontSize: '14px', color: 'var(--color-ink-secondary)', margin: '0 0 16px', maxWidth: 360 }}>
+        Remove a filter to widen the search:
+      </p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '6px', marginBottom: '14px' }}>
+        {constraints.map(c => (
+          <button key={c.key} className="h-chip" onClick={c.remove} aria-label={`Remove ${c.label}`}>
+            {c.label} <X size={12} />
+          </button>
+        ))}
+      </div>
+      {constraints.length > 1 && (
+        <button className="h-btn h-btn--ghost" onClick={onClear}>Clear everything</button>
+      )}
+    </div>
+  )
+}
+
+function EmptyLibrary({ onAdd }: { onAdd: (tab: TabMode) => void }) {
+  const ways: Array<{ tab: TabMode; icon: typeof PenLine; title: string; body: string }> = [
+    { tab: 'manual', icon: PenLine, title: 'Type it in', body: 'Grandma’s card, from memory, or your own invention.' },
+    { tab: 'url', icon: Link2, title: 'Import a link', body: 'Paste any recipe site — we pull out the ingredients and steps.' },
+    ...(!DEMO_MODE
+      ? [{ tab: 'photo' as TabMode, icon: Camera, title: 'Scan a photo', body: 'Snap a recipe card or cookbook page.' }]
+      : []),
+  ]
+  return (
+    <section style={{ padding: '32px 0', textAlign: 'center' }}>
+      <div
+        style={{
+          width: 64, height: 64, borderRadius: 'var(--radius-lg)', background: 'var(--color-brand-muted)',
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: 16,
+        }}
+      >
+        <BookOpen size={28} strokeWidth={1.5} style={{ color: 'var(--color-brand)' }} />
+      </div>
+      <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '22px', fontWeight: 600, margin: '0 0 6px' }}>Your hearth is waiting</h2>
+      <p style={{ fontSize: '15px', color: 'var(--color-ink-secondary)', margin: '0 auto 24px', maxWidth: 360 }}>
+        Add the first family recipe. Pick whichever is easiest:
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, maxWidth: 720, margin: '0 auto', textAlign: 'left' }}>
+        {ways.map(w => (
+          <button
+            key={w.tab}
+            className="h-card"
+            onClick={() => onAdd(w.tab)}
+            style={{ padding: '18px', cursor: 'pointer', font: 'inherit', textAlign: 'left' }}
+          >
+            <w.icon size={20} style={{ color: 'var(--color-brand)' }} />
+            <span style={{ display: 'block', fontFamily: 'var(--font-display)', fontSize: '17px', fontWeight: 600, color: 'var(--color-ink)', marginTop: 10 }}>
+              {w.title}
+            </span>
+            <span style={{ display: 'block', fontSize: '13.5px', color: 'var(--color-ink-secondary)', marginTop: 4, lineHeight: 1.5 }}>{w.body}</span>
+          </button>
+        ))}
+      </div>
+    </section>
   )
 }

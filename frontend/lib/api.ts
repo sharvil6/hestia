@@ -33,3 +33,18 @@ export const visionRecipePreview = async (files: File | File[]) => {
   for (const page of pages) form.append('files', page);
   return apiFetch('/recipes/vision/preview', { method: 'POST', body: form });
 };
+
+/**
+ * Every recipe, paged. GET /recipes/ defaults to limit=100, so a single call
+ * silently drops the rest of a large library; the home page needs all of them
+ * to search and filter client-side.
+ */
+export const getAllRecipes = async () => {
+  const PAGE = 200;
+  const out: unknown[] = [];
+  for (let skip = 0; ; skip += PAGE) {
+    const page: unknown[] = await apiFetch(`/recipes/?skip=${skip}&limit=${PAGE}`);
+    out.push(...page);
+    if (page.length < PAGE) return out;
+  }
+};

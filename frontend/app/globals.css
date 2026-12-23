@@ -133,3 +133,281 @@ body {
 .no-scrollbar::-webkit-scrollbar {
   display: none;                /* Chrome / Safari */
 }
+
+/* ─── Home page controls ────────────────────────────────────── */
+/* Shared vocabulary for the home page's interactive bits so every chip, ghost
+   button and card gets the same rest / hover / focus / active states via CSS
+   instead of per-element mouse handlers. */
+
+/* In the components layer so Tailwind utilities can override per breakpoint. */
+@layer components {
+  .focus-ring:focus-visible,
+  .h-chip:focus-visible,
+  .h-btn:focus-visible,
+  .h-card:focus-visible,
+  .h-row:focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  .h-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-family: var(--font-body);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-raised);
+    color: var(--color-ink-secondary);
+    cursor: pointer;
+    text-decoration: none;
+    transition: background var(--duration-fast) var(--ease-standard),
+                color var(--duration-fast) var(--ease-standard),
+                border-color var(--duration-fast) var(--ease-standard),
+                transform var(--duration-fast) var(--ease-standard);
+  }
+  .h-btn:hover { background: var(--color-surface-sunken); color: var(--color-ink); }
+  .h-btn:active { transform: scale(0.97); }
+  .h-btn[disabled] { opacity: 0.5; cursor: default; transform: none; }
+
+  .h-btn--primary {
+    background: var(--color-brand);
+    border-color: var(--color-brand);
+    color: var(--color-canvas);
+  }
+  .h-btn--primary:hover { background: var(--color-brand-hover); border-color: var(--color-brand-hover); color: var(--color-canvas); }
+
+  .h-btn--soft {
+    background: var(--color-brand-muted);
+    border-color: transparent;
+    color: var(--color-brand-text);
+  }
+  .h-btn--soft:hover { background: var(--color-brand); color: var(--color-canvas); }
+
+  .h-btn--ghost {
+    background: transparent;
+    border-color: transparent;
+    height: 32px;
+    padding: 0 10px;
+  }
+  .h-btn--ghost:hover { background: var(--color-surface-sunken); color: var(--color-brand); }
+
+  .h-btn--icon { width: 36px; padding: 0; }
+  /* Label hidden on phones: a square button there, a normal one above. */
+  @media (max-width: 639px) { .h-btn--compact { width: 44px; height: 44px; padding: 0; } }
+
+  .h-chip {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-body);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-raised);
+    color: var(--color-ink-secondary);
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease-standard),
+                color var(--duration-fast) var(--ease-standard),
+                border-color var(--duration-fast) var(--ease-standard);
+  }
+  .h-chip:hover { background-color: var(--color-surface-sunken); color: var(--color-ink); }
+  .h-chip:active { background-color: var(--color-border-subtle); }
+  .h-chip[aria-pressed="true"] {
+    background: var(--color-brand);
+    border-color: var(--color-brand);
+    color: var(--color-canvas);
+  }
+  .h-chip[aria-pressed="true"]:hover { background: var(--color-brand-hover); }
+  .h-chip:disabled { opacity: 0.4; cursor: default; background: var(--color-surface-raised); color: var(--color-ink-secondary); }
+  .h-chip .h-chip__count { font-size: 11px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+
+  .h-chip--select {
+    appearance: none;
+    field-sizing: content; /* as wide as the chosen option, where supported */
+    padding-right: 26px;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                      linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 15px) 50%, calc(100% - 11px) 50%;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+  }
+  .h-chip--select[data-active="true"] {
+    background-color: var(--color-brand);
+    border-color: var(--color-brand);
+    color: var(--color-canvas);
+  }
+  .h-chip--select option { color: var(--color-ink); background: var(--color-surface-raised); }
+
+  .h-card {
+    display: block;
+    text-decoration: none;
+    color: inherit;
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    transition: box-shadow var(--duration-base) var(--ease-standard),
+                border-color var(--duration-base) var(--ease-standard),
+                transform var(--duration-base) var(--ease-standard);
+  }
+  .h-card:hover { box-shadow: var(--shadow-md); border-color: var(--color-border); transform: translateY(-2px); }
+  .h-card:active { transform: translateY(0); box-shadow: var(--shadow-sm); }
+
+  .h-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    text-decoration: none;
+    color: inherit;
+    padding: 10px 12px;
+    border-radius: var(--radius-lg);
+    transition: background var(--duration-fast) var(--ease-standard);
+  }
+  .h-row:hover { background: var(--color-surface-sunken); }
+  .h-row:active { background: var(--color-border-subtle); }
+
+  .h-select {
+    appearance: none;
+    font-family: var(--font-body);
+    font-size: 13px;
+    font-weight: 500;
+    height: 36px;
+    padding: 0 30px 0 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface-raised);
+    color: var(--color-ink-secondary);
+    cursor: pointer;
+    /* Chevron drawn with two gradients so it inherits no hardcoded colour asset. */
+    background-image: linear-gradient(45deg, transparent 50%, var(--color-ink-muted) 50%),
+                      linear-gradient(135deg, var(--color-ink-muted) 50%, transparent 50%);
+    background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+    transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+  }
+  .h-select:hover { background-color: var(--color-surface-sunken); }
+  .h-select:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+
+  .h-search {
+    width: 100%;
+    height: 44px;
+    padding: 0 48px 0 42px;
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-pill);
+    font-family: var(--font-body);
+    font-size: 15px;
+    color: var(--color-ink);
+    outline: none;
+    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+  }
+  .h-search::placeholder { color: var(--color-ink-muted); }
+  .h-search:hover { border-color: var(--color-ink-disabled); }
+  .h-search:focus { border-color: var(--color-brand); box-shadow: 0 0 0 3px oklch(55% 0.16 34 / 0.15); }
+  /* We draw our own clear button. */
+  .h-search::-webkit-search-cancel-button { display: none; }
+
+  .h-kbd {
+    font-family: var(--font-body);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-ink-muted);
+    border: 1px solid var(--color-border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 1px 6px;
+    background: var(--color-surface);
+    line-height: 1.4;
+  }
+
+  .pin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-border-subtle);
+    background: var(--color-surface-raised);
+    color: var(--color-ink-secondary);
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity var(--duration-fast) var(--ease-standard),
+                background var(--duration-fast) var(--ease-standard),
+                color var(--duration-fast) var(--ease-standard),
+                transform var(--duration-fast) var(--ease-standard);
+  }
+  .h-tile:hover .pin-btn,
+  .h-tile:focus-within .pin-btn,
+  .pin-btn[aria-pressed="true"] { opacity: 1; }
+  .pin-btn:hover { color: var(--color-brand); background: var(--color-surface-sunken); }
+  .pin-btn:active { transform: scale(0.92); }
+  .pin-btn:focus-visible { opacity: 1; outline: 2px solid var(--color-brand); outline-offset: 2px; }
+  .pin-btn[aria-pressed="true"] { background: var(--color-brand); border-color: var(--color-brand); color: var(--color-canvas); }
+  .pin-btn[aria-pressed="true"]:hover { background: var(--color-brand-hover); color: var(--color-canvas); }
+  /* Uniform tiles: fixed slots inside the card make them the same height, and
+     stretch keeps any row that differs anyway level. */
+  .recipe-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 16px;
+    align-items: stretch;
+  }
+  .h-tile__body { display: flex; flex-direction: column; flex: 1; padding: 12px 16px 14px; }
+  .h-tile__title { font-size: 17px; }
+  .h-tile__blurb { font-size: 13px; line-height: 1.5; height: 3em; margin-top: 4px; }
+
+  .pinned-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 10px 16px;
+  }
+  .pinned-tile { display: flex; align-items: center; gap: 12px; height: 72px; padding: 0 14px 0 10px; border-radius: var(--radius-lg); }
+  .pinned-tile__title { font-family: var(--font-display); font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: var(--tracking-snug); color: var(--color-ink); }
+  /* These are all pinned, so the button only needs to appear when it's useful. */
+  .pinned-grid .pin-btn { opacity: 0; }
+  .pinned-grid .h-tile:hover .pin-btn,
+  .pinned-grid .pin-btn:focus-visible { opacity: 1; }
+  @media (hover: none) { .pinned-grid .pin-btn { display: none; } }
+
+  /* Phones: two across, so the library is a few screens long instead of twenty. */
+  @media (max-width: 639px) {
+    .recipe-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .h-tile__body { padding: 9px 12px 11px; }
+    .h-tile__title { font-size: 15px; }
+    .h-tile__blurb { font-size: 12.5px; height: 1.5em; }
+    .pinned-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .pinned-tile { height: 64px; gap: 10px; padding: 0 10px 0 6px; }
+    .pinned-tile__title { font-size: 14px; }
+    /* Fingers need more than the 32px you can see. */
+    .pin-btn::after { content: ''; position: absolute; inset: -6px; }
+  }
+
+  /* No hover on touch screens: keep the pin reachable. */
+  @media (hover: none) { .pin-btn { opacity: 1; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .h-card, .h-btn, .h-chip { transition: none; }
+    .h-card:hover { transform: none; }
+  }
+}
